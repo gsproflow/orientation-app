@@ -77,7 +77,7 @@ function errMsg(err) {
   ];
   for (const [re, fr] of map) if (re.test(m)) return fr;
   // Messages métier déjà en français renvoyés par la base (schema.sql).
-  if (/^(Profil incomplet|Modification non autorisée|Changement de statut|Le type de compte|Trop de messages|Cette personne|Limite atteinte|Destinataire|Vous ne pouvez pas|Accès réservé|Conversation introuvable|Ce type de compte|Ce message ne peut plus|Message introuvable|Le statut de propriétaire|Seul le personnel|Seul le propriétaire|Le propriétaire ne peut|Un propriétaire ne|Réservé au propriétaire|Compte introuvable|Ce compte ne peut)/.test(m)) return m;
+  if (/^(Profil incomplet|Modification non autorisée|Changement de statut|Le type de compte|Trop de messages|Cette personne|Limite atteinte|Destinataire|Vous ne pouvez pas|Accès réservé|Conversation introuvable|Ce type de compte|Ce message ne peut plus|Message introuvable|Le statut de propriétaire|Seul le personnel|Seuls les lycéens|Ce mentor|Vous avez déjà envoyé|Votre message est trop court|Demande introuvable|Limite : 500|Format de liste|Seul le propriétaire|Le propriétaire ne peut|Un propriétaire ne|Réservé au propriétaire|Compte introuvable|Ce compte ne peut)/.test(m)) return m;
   return 'Une erreur est survenue. Réessayez, ou contactez l’administration si cela continue. (' + m + ')';
 }
 
@@ -185,6 +185,7 @@ function shell(inner, { wide = false } = {}) {
           <a class="dlink ${act('#/actus')}" href="#/actus">Actualités ${badge('js-sec-badge" data-k="news')}</a>
           <a class="dlink ${act('#/agenda')}" href="#/agenda">Agenda ${badge('js-sec-badge" data-k="events')}</a>
           <a class="dlink ${act('#/offres')}" href="#/offres">Offres ${badge('js-sec-badge" data-k="offers')}</a>
+          <a class="dlink ${act('#/mentorat')}" href="#/mentorat">Mentorat ${badge('js-mento-badge')}</a>
           <a class="dlink ${act('#/messages')}" href="#/messages">Messages ${badge('js-msg-badge', 'navMsgBadge')}</a>` : ''}
         ${isAdmin ? `<a class="dlink ${act('#/admin')}" href="#/admin">Administration ${badge('js-admin-badge', 'navBadge')}</a>
           <a class="mlink ${act('#/admin')}" href="#/admin">⚙ Admin ${badge('js-admin-badge')}</a>` : ''}
@@ -215,6 +216,7 @@ function shell(inner, { wide = false } = {}) {
   setUnread(unread);
   setAdminBadge(adminBadgeN);
   paintContentBadges();
+  setMentoBadge(mentoTodo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -267,6 +269,7 @@ function route() {
   if (s === 'pending') return viewPending();
   if (s === 'rejected') return viewRejected();
   if (h.startsWith('#/messages')) return viewMessages(h.split('/')[2]);
+  if (h === '#/mentorat') return viewMentoring();
   if (h === '#/annuaire') return viewDirectory();
   if (h === '#/carte') return viewMap();
   if (h === '#/actus') return viewFeed('news');
@@ -620,6 +623,19 @@ function viewForm() {
   });
 
   form.addEventListener('submit', submitProfile);
+
+  // Ancien élève importé par le CPE : on pré-remplit ce qui est connu (sans écraser ce qui est déjà saisi).
+  if (isNew) {
+    sb.rpc('my_invitation').then(({ data }) => {
+      const inv = Array.isArray(data) ? data[0] : data;
+      if (!inv || currentView !== 'form' || !$('#first_name')) return;
+      let filled = false;
+      const put = (id, val) => { const el = $('#' + id); if (el && val && !el.value) { el.value = val; filled = true; } };
+      put('first_name', inv.first_name); put('last_name', inv.last_name);
+      put('graduation_year', inv.graduation_year ? String(inv.graduation_year) : '');
+      if (filled) $('#formErr').insertAdjacentHTML('afterend', '<div class="info-banner small" style="margin-top:12px">Nous avons pré-rempli quelques informations à partir de la liste des anciens élèves du lycée. Vérifiez-les et complétez le reste.</div>');
+    });
+  }
 }
 
 // Recadre au carré (centre) et réduit l'image : moins de stockage, chargement rapide.
@@ -843,12 +859,13 @@ async function viewHome() {
     <div id="homeFeed"></div>
     <section class="card">
       <h2>Votre profil est validé</h2>
-      <p>Merci d’avoir rejoint la communauté du GSJC. Trouvez un ancien élève dans l’annuaire ou sur la carte du monde, puis écrivez-lui directement. Arrivent bientôt :</p>
-      <ul class="soon" style="margin-top:10px">
-        <li>Les offres de stage et d’emploi</li>
-        <li>Des statistiques sur le devenir des élèves</li>
-      </ul>
+      <p>Merci d’avoir rejoint la communauté du GSJC. Trouvez un ancien élève dans l’annuaire ou sur la carte du monde, puis écrivez-lui directement.</p>
     </section>
+    ${profile.member_type !== 'staff' ? `<section class="card accent">
+      <h2>Mentorat ${`<span class="badge js-mento-badge" hidden></span>`}</h2>
+      <p>${profile.member_type === 'student' ? 'Échangez avec un ancien élève qui a suivi la voie qui vous intéresse.' : 'Aidez un lycéen à choisir son orientation en devenant mentor.'}</p>
+      <a class="btn sm" href="#/mentorat">${profile.member_type === 'student' ? 'Trouver un mentor' : 'Devenir mentor'}</a>
+    </section>` : ''}
     <div class="row">
       <a class="btn" href="#/annuaire">Ouvrir l’annuaire</a>
       <a class="btn" href="#/carte">Voir la carte</a>
@@ -1041,6 +1058,7 @@ function startLive() {
   } catch { live = null; }
   refreshUnread();
   refreshContentBadge();
+  refreshMentoBadge();
   if (isAdmin) refreshBadge();
 }
 
@@ -1050,6 +1068,7 @@ function stopLive() {
   setUnread(0);
   setAdminBadge(0);
   setContentBadge(0);
+  setMentoBadge(0);
 }
 
 // Secours si le temps réel est bloqué (réseau d'entreprise, par exemple).
@@ -1057,6 +1076,7 @@ async function pollLive() {
   if (!session || profile?.status !== 'approved' || document.hidden) return;
   refreshUnread();
   refreshContentBadge();
+  refreshMentoBadge();
   if (profile.role === 'admin') refreshBadge();
   if (currentView === 'feed' && !$('.modal')) loadFeed();
   if (currentView === 'messages') loadConversationList();
@@ -2407,7 +2427,7 @@ async function exportAlumni() {
 /* Administration : validation des inscriptions                        */
 /* ------------------------------------------------------------------ */
 const TABS_BASE = [['pending', 'En attente'], ['approved', 'Validés'], ['rejected', 'Refusés'], ['offers', 'Offres'], ['reports', 'Signalements']];
-const tabsFor = () => (profile?.is_owner ? [...TABS_BASE, ['team', 'Équipe']] : TABS_BASE);
+const tabsFor = () => [...TABS_BASE, ['mentoring', 'Mentorat'], ['invitations', 'Invitations'], ...(profile?.is_owner ? [['team', 'Équipe']] : [])];
 
 async function countOf(filters, table = 'profiles') {
   let q = sb.from(table).select('id', { count: 'exact', head: true });
@@ -2423,13 +2443,14 @@ function setAdminBadge(n) {
 }
 // Pastille « à traiter » : demandes en attente + signalements ouverts.
 async function refreshBadge() {
-  const [pending, reports, offers] = await Promise.all([
+  const [pending, reports, offers, mento] = await Promise.all([
     countOf({ status: 'pending' }),
     countOf({ status: 'open' }, 'reports'),
     countOf({ status: 'pending' }, 'offers'),
+    countOf({ status: 'review' }, 'mentoring_requests'),
   ]);
-  setAdminBadge(pending + reports + offers);
-  return pending + reports + offers;
+  setAdminBadge(pending + reports + offers + mento);
+  return pending + reports + offers + mento;
 }
 
 async function viewAdmin() {
@@ -2451,19 +2472,20 @@ async function viewAdmin() {
 }
 
 async function loadStats() {
-  const [pending, alumni, students, rejected, reports, offersP] = await Promise.all([
+  const [pending, alumni, students, rejected, reports, offersP, mentoP] = await Promise.all([
     countOf({ status: 'pending' }),
     countOf({ status: 'approved', member_type: 'alumni' }),
     countOf({ status: 'approved', member_type: 'student' }),
     countOf({ status: 'rejected' }),
     countOf({ status: 'open' }, 'reports'),
     countOf({ status: 'pending' }, 'offers'),
+    countOf({ status: 'review' }, 'mentoring_requests'),
   ]);
   const box = $('#stats');
   if (!box) return;
-  box.innerHTML = [['En attente', pending], ['Alumni validés', alumni], ['Lycéens validés', students], ['Refusés', rejected], ['Signalements ouverts', reports], ['Offres à valider', offersP]]
+  box.innerHTML = [['En attente', pending], ['Alumni validés', alumni], ['Lycéens validés', students], ['Refusés', rejected], ['Signalements ouverts', reports], ['Offres à valider', offersP], ['Mentorats à relire', mentoP]]
     .map(([l, n]) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`).join('');
-  setAdminBadge(pending + reports + offersP);
+  setAdminBadge(pending + reports + offersP + mentoP);
   checkPositions();
 }
 
@@ -2474,17 +2496,25 @@ async function loadAdminList() {
   if (adminTab === 'reports') return loadReports();
   if (adminTab === 'offers') return loadOffersAdmin();
   if (adminTab === 'team') return loadTeam();
+  if (adminTab === 'mentoring') return loadMentoringAdmin();
+  if (adminTab === 'invitations') return loadInvitations();
   const { data, error } = await sb.from('profiles').select('*').eq('status', adminTab)
     .order('updated_at', { ascending: adminTab !== 'pending' }).limit(300);
   if (error) { list.innerHTML = `<p class="err">${esc(errMsg(error))}</p>`; return; }
   adminRows = new Map((data || []).map((r) => [r.id, r]));
+  const mails = (data || []).filter((r) => r.member_type === 'alumni').map((r) => (r.email || '').toLowerCase());
+  adminInvited = new Set();
+  if (mails.length) {
+    const inv = await sb.from('invitations').select('email').in('email', mails);
+    adminInvited = new Set((inv.data || []).map((x) => x.email));
+  }
   await photoUrls((data || []).map((r) => r.photo_path));
   renderAdminList();
 }
 
 function renderAdminList() {
   const list = $('#adminList');
-  if (!list || adminTab === 'reports' || adminTab === 'offers' || adminTab === 'team') return;
+  if (!list || adminTab === 'reports' || adminTab === 'offers' || adminTab === 'team' || adminTab === 'mentoring' || adminTab === 'invitations') return;
   const q = ($('#adminSearch')?.value || '').trim().toLowerCase();
   const rows = [...adminRows.values()].filter((r) =>
     !q || [r.first_name, r.last_name, r.email, r.school, r.program, r.city, r.country].some((x) => (x || '').toLowerCase().includes(q)));
@@ -2506,6 +2536,7 @@ function emailNameCheck(r) {
   return (fn.startsWith(ef) || ef.startsWith(fn)) && (ln.startsWith(el) || el.startsWith(ln));
 }
 
+let adminInvited = new Set();
 function adminCard(r) {
   const name = `${r.first_name || ''} ${r.last_name || ''}`.trim() || r.email;
   const url = urlCache.get(r.photo_path)?.url || null;
@@ -2528,6 +2559,7 @@ function adminCard(r) {
   }
   const prefs = [r.contact_email && 'e-mail', r.contact_message && 'message', r.contact_chat && 'chat'].filter(Boolean).join(', ');
   kv.push(['Contact', prefs || 'aucun']);
+  if (adminInvited.has((r.email || '').toLowerCase())) kv.push(['Liste', '<span class="ok-line">✓ Figure dans la liste des anciens importée</span>']);
   kv.push([r.status === 'pending' ? 'Demande' : 'Mis à jour', fmtDate(r.updated_at)]);
   if (r.status === 'rejected' && r.review_note) kv.push(['Motif', esc(r.review_note)]);
 
@@ -2546,6 +2578,280 @@ function adminCard(r) {
     <dl class="kv">${kv.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${val}</dd>`).join('')}</dl>
     ${actions ? `<div class="req-actions">${actions}</div>` : ''}
   </article>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mentorat lycéen ↔ ancien élève                                      */
+/* ------------------------------------------------------------------ */
+let mentoTodo = 0;
+let mentoMine = [];
+let mentoList = [];
+let mentoQ = '';
+let mentoField = '';
+
+function setMentoBadge(n) {
+  mentoTodo = Number(n) || 0;
+  $$('.js-mento-badge').forEach((b) => { b.textContent = mentoTodo; b.hidden = mentoTodo === 0; });
+}
+async function refreshMentoBadge() {
+  if (!session || profile?.status !== 'approved') return;
+  const { data } = await sb.rpc('mentoring_todo');
+  const n = Number(data) || 0;
+  if (n > mentoTodo && profile.role !== 'admin') notifyUser('Mentorat', 'Vous avez une nouvelle demande de mentorat.');
+  setMentoBadge(n);
+}
+
+const MENTO_STATUS = {
+  review: ['wait', 'En attente de validation par le CPE'],
+  sent: ['wait', 'Transmise au mentor : en attente de sa réponse'],
+  accepted: ['ok', 'Acceptée'],
+  declined: ['no', 'Le mentor n’est pas disponible pour le moment'],
+  rejected: ['no', 'Non transmise au mentor'],
+};
+
+async function viewMentoring() {
+  currentView = 'mentoring';
+  shell(`<div class="page-head"><h1>Mentorat</h1></div><div id="mentoBody"><p class="muted">Chargement…</p></div>`, { wide: true });
+  await loadMentoring();
+}
+
+async function loadMentoring() {
+  const box = $('#mentoBody');
+  if (!box || currentView !== 'mentoring') return;
+  const isStudent = profile.member_type === 'student';
+  const [mine, list] = await Promise.all([sb.rpc('my_mentoring'), isStudent ? sb.rpc('mentors_list') : Promise.resolve({ data: [] })]);
+  if (currentView !== 'mentoring' || !$('#mentoBody')) return;
+  if (mine.error || list.error) { box.innerHTML = `<p class="err">${esc(errMsg(mine.error || list.error))}</p>`; return; }
+  mentoMine = mine.data || [];
+  mentoList = list.data || [];
+  await photoUrls(mentoList.map((m) => m.photo_path));
+  if (currentView !== 'mentoring' || !$('#mentoBody')) return;
+  renderMentoring();
+  refreshMentoBadge();
+}
+
+function mentoReqCard(r) {
+  const st = MENTO_STATUS[r.status] || ['', r.status];
+  const who = `${r.other_first || ''} ${r.other_last || ''}`.trim() || 'Membre';
+  const isMine = r.role === 'student';
+  let actions = '';
+  if (isMine && ['review', 'sent'].includes(r.status)) actions = `<button class="btn ghost sm" data-action="cancelMentoring" data-id="${esc(r.id)}">Annuler ma demande</button>`;
+  if (r.status === 'accepted' && r.conversation_id) actions = `<a class="btn sm" href="#/messages/${esc(r.conversation_id)}">💬 Ouvrir la conversation</a>`;
+  if (!isMine && r.status === 'sent') actions = `<button class="btn ok sm" data-action="answerMentoring" data-id="${esc(r.id)}" data-accept="1">✓ Accepter</button><button class="btn ghost sm" data-action="answerMentoring" data-id="${esc(r.id)}" data-accept="0">Décliner</button>`;
+  return `<article class="req-card">
+    <div class="req-top"><div class="avatar" aria-hidden="true">${esc((who[0] || '?').toUpperCase())}</div>
+      <div><span class="pill ${st[0]}">${esc(isMine || r.status !== 'accepted' ? st[1] : 'Vous avez accepté')}</span>
+      <h3>${esc(who)}</h3>${r.other_extra ? `<div class="sub">${esc(r.other_extra)}</div>` : ''}</div></div>
+    <p class="small" style="white-space:pre-wrap">${esc(r.message)}</p>
+    ${r.status === 'rejected' && r.review_note ? `<p class="small muted">Message du CPE : ${esc(r.review_note)}</p>` : ''}
+    <p class="small muted">${isMine ? 'Envoyée' : 'Reçue'} le ${fmtDate(r.created_at)}</p>
+    ${actions ? `<div class="req-actions">${actions}</div>` : ''}
+  </article>`;
+}
+
+function renderMentoring() {
+  const box = $('#mentoBody');
+  if (!box) return;
+  const t = profile.member_type;
+  if (t === 'student') {
+    const asked = new Set(mentoMine.map((r) => r.other_id));
+    const q = fold(mentoQ);
+    const shown = mentoList.filter((m) => (!mentoField || m.study_field === mentoField)
+      && (!q || [m.first_name, m.last_name, m.school, m.program, m.city, m.country].some((x) => fold(x).includes(q))));
+    box.innerHTML = `
+      <section class="card accent"><h2>Trouvez un mentor</h2>
+        <p>Un mentor est un ancien élève qui accepte d’échanger avec un lycéen sur ses études et son orientation. Votre demande est <b>d’abord relue par le CPE</b>, puis transmise au mentor. S’il accepte, une conversation s’ouvre entre vous.</p></section>
+      ${mentoMine.length ? `<h2 class="section-title">Mes demandes</h2><div class="cards">${mentoMine.map(mentoReqCard).join('')}</div>` : ''}
+      <h2 class="section-title" style="margin-top:18px">Mentors disponibles <span class="muted small">(${mentoList.length})</span></h2>
+      <div class="card filters">
+        <div class="field"><label class="sr" for="mentoQ">Rechercher</label><input type="search" id="mentoQ" placeholder="Rechercher un nom, une formation, une ville…" value="${esc(mentoQ)}" autocomplete="off"></div>
+        <div class="field"><label class="sr" for="mentoField">Domaine</label><select id="mentoField"><option value="">Tous les domaines</option>${Object.entries(STUDY_FIELDS).map(([k, l]) => `<option value="${k}" ${mentoField === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+      </div>
+      <div class="cards" id="mentoCards">${shown.length ? shown.map((m) => {
+        const url = urlCache.get(m.photo_path)?.url || null;
+        const study = [m.program, m.school].filter(Boolean).map(esc).join(' — ');
+        return `<article class="member"><div class="req-top">${avatarHtml(m, url, 'md')}<div><h3>${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</h3>
+          <div class="sub">${m.graduation_year ? 'Promo ' + esc(m.graduation_year) : 'Ancien élève'}</div></div></div>
+          ${study ? `<p class="m-study">${study}</p>` : ''}
+          ${m.city || m.country ? `<p class="m-place">📍 ${[m.city, m.country].filter(Boolean).map(esc).join(', ')}</p>` : ''}
+          ${m.mentor_note ? `<p class="small">« ${esc(m.mentor_note)} »</p>` : ''}
+          ${asked.has(m.id) ? '<p class="small muted">✓ Demande déjà envoyée</p>' : `<button class="btn sm" data-action="requestMentor" data-id="${esc(m.id)}">Demander un mentorat</button>`}
+        </article>`;
+      }).join('') : '<div class="empty">Aucun mentor ne correspond pour le moment.</div>'}</div>`;
+    $('#mentoQ').addEventListener('input', (e) => { mentoQ = e.target.value; renderMentoringCards(); });
+    $('#mentoField').addEventListener('change', (e) => { mentoField = e.target.value; renderMentoring(); });
+    return;
+  }
+  if (t === 'alumni') {
+    box.innerHTML = `
+      <section class="card accent"><h2>Devenir mentor</h2>
+        <p>Accepter d’échanger avec des lycéens sur vos études et votre parcours. Chaque demande est relue par le CPE avant de vous parvenir, et vous restez libre d’accepter ou de décliner.</p>
+        <div class="switches" style="margin-top:10px"><label class="switch"><input type="checkbox" id="mentorOpen" ${profile.mentor_open ? 'checked' : ''}><span class="track"></span><span>Je suis disponible comme mentor</span></label></div>
+        <div class="field" style="margin-top:10px"><label for="mentorNote">En quelques mots, sur quoi pouvez-vous aider ? <span class="muted small">(facultatif, 300 caractères)</span></label>
+          <textarea id="mentorNote" maxlength="300" rows="3" placeholder="Ex. : études de santé, prépa, vie étudiante à Montréal…">${esc(profile.mentor_note || '')}</textarea></div>
+        <div class="row"><button class="btn sm" data-action="saveMentor">Enregistrer</button></div>
+      </section>
+      <h2 class="section-title">Demandes reçues</h2>
+      <div class="cards">${mentoMine.length ? mentoMine.map(mentoReqCard).join('') : '<div class="empty">Aucune demande pour le moment.</div>'}</div>`;
+    return;
+  }
+  box.innerHTML = `<section class="card"><h2>Mentorat</h2>
+    <p>Les lycéens peuvent demander un mentorat à un ancien élève. ${profile.role === 'admin' ? 'En tant qu’administrateur, vous relisez les demandes dans <a href="#/admin">Administration › Mentorat</a> avant qu’elles ne soient transmises au mentor.' : 'Les demandes sont relues par le CPE avant d’être transmises.'}</p></section>`;
+}
+
+function renderMentoringCards() {
+  // Recherche en direct : on ne redessine que la liste, pour garder le focus dans le champ.
+  const keep = $('#mentoQ');
+  const pos = keep ? keep.selectionStart : 0;
+  renderMentoring();
+  const inp = $('#mentoQ');
+  if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+}
+
+function openMentorRequest(id) {
+  const m = mentoList.find((x) => x.id === id);
+  if (!m) return;
+  const box = openModal(`
+    <h2>Demander un mentorat à ${esc(`${m.first_name || ''} ${m.last_name || ''}`.trim())}</h2>
+    <p class="muted small">Présentez-vous (classe, projet d’études) et dites ce que vous aimeriez demander. Votre message sera lu par le CPE avant d’être transmis.</p>
+    <div class="field"><textarea id="mentoMsg" maxlength="600" rows="5" placeholder="Bonjour, je suis en Terminale et je pense à des études de… J’aimerais savoir…" aria-label="Votre message"></textarea>
+      <p class="err" id="mentoErr"></p></div>
+    <div class="row end"><button class="btn ghost" data-action="closeModal">Annuler</button><button class="btn" id="mentoSend">Envoyer ma demande</button></div>`);
+  $('#mentoSend', box).addEventListener('click', async (e) => {
+    const msg = $('#mentoMsg', box).value.trim();
+    if (msg.length < 10) { $('#mentoErr', box).textContent = 'Votre message est trop court (10 caractères minimum).'; return; }
+    busy(e.target, true, 'Envoi…');
+    const { error } = await sb.rpc('request_mentor', { mentor: id, msg });
+    if (error) { busy(e.target, false); $('#mentoErr', box).textContent = errMsg(error); return; }
+    closeModal(); toast('Demande envoyée : le CPE va la relire.');
+    loadMentoring();
+  });
+}
+
+/* ---- Administration : demandes de mentorat à relire ---- */
+async function loadMentoringAdmin() {
+  const list = $('#adminList');
+  if (!list) return;
+  const { data, error } = await sb.rpc('mentoring_pending');
+  if (adminTab !== 'mentoring' || !$('#adminList')) return;
+  if (error) { list.innerHTML = `<p class="err">${esc(errMsg(error))}</p>`; return; }
+  mentoAdminRows = data || [];
+  setMentoBadge(mentoAdminRows.length);
+  if (!mentoAdminRows.length) { list.innerHTML = '<div class="empty">Aucune demande de mentorat à relire 🎉</div>'; return; }
+  list.innerHTML = mentoAdminRows.map((r) => `<article class="req-card">
+    <div class="req-top"><div class="avatar" aria-hidden="true">${esc((r.student_first || '?')[0].toUpperCase())}</div>
+      <div><span class="pill wait">À relire</span><h3>${esc(`${r.student_first || ''} ${r.student_last || ''}`.trim())}</h3>
+      <div class="sub">${esc([r.student_class, r.student_target].filter(Boolean).join(' · '))}</div></div></div>
+    <dl class="kv"><dt>Mentor</dt><dd>${esc(`${r.mentor_first || ''} ${r.mentor_last || ''}`.trim())}${r.mentor_year ? ' · promo ' + esc(r.mentor_year) : ''}${r.mentor_program ? ' · ' + esc(r.mentor_program) : ''}</dd>
+      <dt>Reçue le</dt><dd>${fmtDate(r.created_at)}</dd></dl>
+    <p class="small" style="white-space:pre-wrap">${esc(r.message)}</p>
+    <div class="req-actions"><button class="btn ok sm" data-action="reviewMentoring" data-id="${esc(r.id)}" data-approve="1">✓ Transmettre au mentor</button>
+      <button class="btn danger-ghost sm" data-action="reviewMentoring" data-id="${esc(r.id)}" data-approve="0">✕ Ne pas transmettre</button></div>
+  </article>`).join('');
+}
+let mentoAdminRows = [];
+
+/* ------------------------------------------------------------------ */
+/* Administration : import des anciens élèves (invitations)            */
+/* ------------------------------------------------------------------ */
+const INV_STATE = { invited: ['', 'Invité(e)'], started: ['wait', 'Inscription commencée'], pending: ['wait', 'En attente de validation'], approved: ['ok', 'Inscrit(e) ✓'], rejected: ['no', 'Refusé(e)'] };
+let invRows = [];
+let invParsed = [];
+let invQ = '';
+let invDraft = '';
+
+// Lit un texte CSV/Excel collé : séparateur ; , ou tabulation, avec ou sans ligne d'en-tête.
+function parseInviteText(text) {
+  const lines = String(text || '').replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  const delim = [';', '\t', ','].map((d) => [d, (lines[0].match(new RegExp(d === '\t' ? '\t' : '\\' + d, 'g')) || []).length]).sort((a, b) => b[1] - a[1])[0];
+  const sep = delim[1] ? delim[0] : ';';
+  const cells = (l) => l.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, '$1').trim());
+  let order = { email: 0, first: 1, last: 2, year: 3 };
+  let start = 0;
+  const head = cells(lines[0]);
+  if (!head.some((c) => c.includes('@'))) {
+    start = 1;
+    const idx = (re) => head.findIndex((c) => re.test(fold(c)));
+    const o = { email: idx(/mail|courriel/), first: idx(/prenom|first/), last: idx(/^nom|last|famil/), year: idx(/annee|promo|bac|year|diplome/) };
+    if (o.email >= 0) order = { email: o.email, first: o.first, last: o.last, year: o.year };
+  }
+  const at = (c, i) => (i >= 0 && i < c.length ? c[i] : '');
+  const seen = new Set();
+  return lines.slice(start).map((l) => {
+    const c = cells(l);
+    const row = { email: at(c, order.email).toLowerCase(), first_name: at(c, order.first), last_name: at(c, order.last), graduation_year: at(c, order.year) };
+    let reason = '';
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email)) reason = 'adresse invalide';
+    else if (row.email.endsWith('@' + SCHOOL_EMAIL_DOMAIN)) reason = 'adresse de l’école (les anciens utilisent une adresse personnelle)';
+    else if (seen.has(row.email)) reason = 'doublon dans la liste';
+    seen.add(row.email);
+    return { ...row, reason };
+  });
+}
+
+function inviteUrl() { return location.origin + location.pathname; }
+function inviteMessage() {
+  return `Bonjour,\n\nLe Groupe Scolaire Jacques Chirac de Rabat lance l’espace des anciens élèves : un annuaire, une carte du monde, des offres de stage et d’emploi, et la possibilité d’accompagner les lycéens comme mentor.\n\nPour rejoindre la communauté, créez votre compte avec cette adresse e-mail (choisissez « Ancien élève ») :\n${inviteUrl()}\n\nVotre inscription est vérifiée par le CPE avant d’être validée, et vous choisissez ce que les autres membres peuvent voir. Pour ne plus recevoir de message de notre part, répondez simplement « stop » à ce courriel.\n\nCordialement,\nLe CPE – GSJC Rabat`;
+}
+async function copyText(t, ok) {
+  try { await navigator.clipboard.writeText(t); toast(ok); }
+  catch { openModal(`<h2>Copier le texte</h2><textarea rows="8" readonly style="width:100%">${esc(t)}</textarea><div class="row end" style="margin-top:10px"><button class="btn ghost" data-action="closeModal">Fermer</button></div>`); }
+}
+
+async function loadInvitations() {
+  const list = $('#adminList');
+  if (!list) return;
+  const { data, error } = await sb.rpc('invitations_status');
+  if (adminTab !== 'invitations' || !$('#adminList')) return;
+  if (error) { list.innerHTML = `<p class="err">${esc(errMsg(error))}</p>`; return; }
+  invRows = data || [];
+  renderInvitations();
+}
+
+function renderInvitations() {
+  const list = $('#adminList');
+  if (!list || adminTab !== 'invitations') return;
+  const count = (s) => invRows.filter((r) => r.state === s).length;
+  const q = fold(invQ);
+  const rows = invRows.filter((r) => !q || [r.email, r.first_name, r.last_name].some((x) => fold(x).includes(q)));
+  const prev = invParsed.length ? (() => {
+    const ok = invParsed.filter((r) => !r.reason);
+    const bad = invParsed.filter((r) => r.reason);
+    return `<div class="info-banner small"><b>${ok.length}</b> adresse${ok.length > 1 ? 's' : ''} prête${ok.length > 1 ? 's' : ''} à importer${bad.length ? `, <b>${bad.length}</b> ignorée${bad.length > 1 ? 's' : ''}` : ''}.
+      ${bad.length ? `<ul class="small" style="margin:6px 0 0 18px">${bad.slice(0, 8).map((r) => `<li>${esc(r.email || '(vide)')} : ${esc(r.reason)}</li>`).join('')}${bad.length > 8 ? `<li>… et ${bad.length - 8} autres</li>` : ''}</ul>` : ''}</div>
+      ${ok.length ? `<div class="row" style="margin-top:8px"><button class="btn sm" data-action="invImport">Importer ${ok.length} adresse${ok.length > 1 ? 's' : ''}</button><button class="btn ghost sm" data-action="invClear">Annuler</button></div>` : ''}`;
+  })() : '';
+  list.innerHTML = `
+    <section class="team-box"><h3>Importer des anciens élèves</h3>
+      <p class="muted small">Collez la liste (un ancien par ligne) ou choisissez un fichier .csv. Colonnes : <b>e-mail ; prénom ; nom ; année du bac</b> (seul l’e-mail est obligatoire). Depuis Excel : Fichier › Enregistrer sous › CSV. Personne n’est inscrit automatiquement : chacun crée son compte, et vous validez comme d’habitude.</p>
+      <div class="field"><textarea id="invText" rows="5" placeholder="anne.martin@gmail.com;Anne;Martin;2018" aria-label="Liste des anciens élèves"></textarea></div>
+      <div class="row"><button class="btn sm" data-action="invPreview">Vérifier la liste</button>
+        <button class="btn ghost sm" data-action="invPick">Choisir un fichier…</button><input type="file" id="invFile" accept=".csv,.txt,text/csv,text/plain" hidden>
+        <button class="btn ghost sm" data-action="invTemplate">Modèle CSV</button></div>
+      <div id="invPrev" style="margin-top:10px">${prev}</div>
+    </section>
+    <section class="team-box"><h3>Invitations <span class="muted small">(${invRows.length})</span></h3>
+      <p class="small">${['invited', 'started', 'pending', 'approved', 'rejected'].map((s) => `<span class="pill ${INV_STATE[s][0]}">${INV_STATE[s][1]} : ${count(s)}</span>`).join(' ')}</p>
+      <p class="muted small">Pour inviter : copiez le message et les adresses, puis envoyez-le <b>depuis la boîte mail du lycée</b> en mettant les adresses en copie cachée (Cci).</p>
+      <div class="row"><button class="btn sm" data-action="invCopyMsg">Copier le message d’invitation</button>
+        <button class="btn ghost sm" data-action="invCopyMails">Copier les adresses non inscrites (${count('invited') + count('started')})</button></div>
+      <div class="field" style="margin-top:10px"><input type="search" id="invSearch" value="${esc(invQ)}" placeholder="Rechercher dans la liste…" aria-label="Rechercher"></div>
+      ${rows.length ? rows.slice(0, 100).map((r) => `<div class="team-row"><div><b>${esc(`${r.first_name || ''} ${r.last_name || ''}`.trim() || r.email)}</b>${r.graduation_year ? ` <span class="muted small">promo ${esc(r.graduation_year)}</span>` : ''}
+        <div class="sub small muted">${esc(r.email)}</div></div>
+        <div class="row"><span class="pill ${INV_STATE[r.state]?.[0] || ''}">${esc(INV_STATE[r.state]?.[1] || r.state)}</span>
+        <button class="btn danger-ghost sm" data-action="invDelete" data-id="${esc(r.id)}" aria-label="Retirer ${esc(r.email)} de la liste">Retirer</button></div></div>`).join('') + (rows.length > 100 ? `<p class="muted small">${rows.length - 100} autres : utilisez la recherche.</p>` : '') : '<div class="empty">Aucune invitation pour le moment.</div>'}
+    </section>`;
+  const inp = $('#invSearch');
+  inp.addEventListener('input', () => { invQ = inp.value; renderInvitations(); const i = $('#invSearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
+  $('#invFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    invDraft = await f.text(); $('#invText').value = invDraft;
+    actions.invPreview();
+  });
+  const ta = $('#invText');
+  ta.value = invDraft;
+  ta.addEventListener('input', () => { invDraft = ta.value; });
 }
 
 /* ---- Onglet « Équipe » : réservé au propriétaire ---- */
@@ -2639,6 +2945,78 @@ const actions = {
   refreshAdmin: () => { loadStats(); loadAdminList(); },
   adminTab: (el) => { adminTab = el.dataset.tab; $$('.tabs button').forEach((b) => b.setAttribute('aria-selected', b === el)); loadAdminList(); },
   closeModal: () => closeModal(),
+  requestMentor: (el) => openMentorRequest(el.dataset.id),
+  cancelMentoring: async (el) => {
+    el.disabled = true;
+    const { error } = await sb.rpc('cancel_mentoring', { rid: Number(el.dataset.id) });
+    if (error) { el.disabled = false; return toast(errMsg(error), 'err'); }
+    toast('Demande annulée.'); loadMentoring();
+  },
+  answerMentoring: async (el) => {
+    const accept = el.dataset.accept === '1';
+    el.disabled = true;
+    const { data, error } = await sb.rpc('answer_mentoring', { rid: Number(el.dataset.id), accept });
+    if (error) { el.disabled = false; return toast(errMsg(error), 'err'); }
+    toast(accept ? 'Demande acceptée : une conversation est ouverte.' : 'Demande déclinée.');
+    if (accept && data) { location.hash = '#/messages/' + data; return; }
+    loadMentoring();
+  },
+  saveMentor: async (el) => {
+    const open = $('#mentorOpen').checked;
+    const note = $('#mentorNote').value.trim() || null;
+    busy(el, true, 'Enregistrement…');
+    const { data, error } = await sb.from('profiles').update({ mentor_open: open, mentor_note: note }).eq('id', profile.id).select().single();
+    busy(el, false);
+    if (error) return toast(errMsg(error), 'err');
+    profile = data; toast(open ? 'Vous êtes affiché comme mentor.' : 'Vous n’êtes plus affiché comme mentor.');
+  },
+  reviewMentoring: (el) => {
+    const id = Number(el.dataset.id);
+    const approve = el.dataset.approve === '1';
+    const r = mentoAdminRows.find((x) => x.id === id);
+    const box = openModal(`
+      <h2>${approve ? 'Transmettre cette demande au mentor ?' : 'Ne pas transmettre cette demande ?'}</h2>
+      <p class="muted small">${approve ? 'Le mentor recevra le message de ' + esc(`${r?.student_first || ''} ${r?.student_last || ''}`.trim()) + ' et pourra accepter ou décliner.' : 'Vous pouvez indiquer un motif, visible par le lycéen.'}</p>
+      ${approve ? '' : '<div class="field"><textarea id="mentoNote" maxlength="500" placeholder="Motif (facultatif)…" aria-label="Motif"></textarea></div>'}
+      <div class="row end"><button class="btn ghost" data-action="closeModal">Annuler</button><button class="btn ${approve ? 'ok' : 'danger'}" id="mentoRevOk">Confirmer</button></div>`);
+    $('#mentoRevOk', box).addEventListener('click', async (e) => {
+      busy(e.target, true, 'Envoi…');
+      const note = approve ? null : ($('#mentoNote', box).value.trim() || null);
+      const { error } = await sb.rpc('review_mentoring', { rid: id, approve, note });
+      if (error) { busy(e.target, false); return toast(errMsg(error), 'err'); }
+      closeModal(); toast(approve ? 'Demande transmise au mentor.' : 'Demande non transmise.');
+      loadMentoringAdmin(); loadStats();
+    });
+  },
+  invPick: () => $('#invFile').click(),
+  invPreview: () => { invDraft = $('#invText').value; invParsed = parseInviteText(invDraft); if (!invParsed.length) toast('La liste est vide.', 'err'); renderInvitations(); },
+  invClear: () => { invParsed = []; renderInvitations(); },
+  invTemplate: () => download('modele-anciens-eleves.csv', 'text/csv;charset=utf-8', '﻿email;prenom;nom;annee_bac\r\nanne.martin@gmail.com;Anne;Martin;2018\r\n'),
+  invImport: async (el) => {
+    const ok = invParsed.filter((r) => !r.reason).map((r) => ({ email: r.email, first_name: r.first_name, last_name: r.last_name, graduation_year: r.graduation_year }));
+    busy(el, true, 'Import…');
+    let added = 0, updated = 0; const skipped = [];
+    for (let i = 0; i < ok.length; i += 500) {
+      const { data, error } = await sb.rpc('import_invitations', { rows: ok.slice(i, i + 500) });
+      if (error) { busy(el, false); return toast(errMsg(error), 'err'); }
+      added += data.added; updated += data.updated; skipped.push(...(data.skipped || []));
+    }
+    invParsed = []; invDraft = '';
+    toast(`${added} ajouté${added > 1 ? 's' : ''}${updated ? `, ${updated} mis à jour` : ''}${skipped.length ? `, ${skipped.length} ignoré${skipped.length > 1 ? 's' : ''}` : ''}.`);
+    loadInvitations();
+  },
+  invDelete: async (el) => {
+    el.disabled = true;
+    const { error } = await sb.from('invitations').delete().eq('id', el.dataset.id);
+    if (error) { el.disabled = false; return toast(errMsg(error), 'err'); }
+    loadInvitations();
+  },
+  invCopyMsg: () => copyText(inviteMessage(), 'Message copié.'),
+  invCopyMails: () => {
+    const m = invRows.filter((r) => r.state === 'invited' || r.state === 'started').map((r) => r.email);
+    if (!m.length) return toast('Tout le monde est déjà inscrit.');
+    copyText(m.join(', '), `${m.length} adresse${m.length > 1 ? 's' : ''} copiée${m.length > 1 ? 's' : ''}.`);
+  },
   deleteMember: (el) => confirmDeleteMember(el.dataset.id),
   promoteAdmin: async (el) => {
     const r = adminRows.get(el.dataset.id);

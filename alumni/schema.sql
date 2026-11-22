@@ -1554,6 +1554,377 @@ create policy avatars_owner_delete on storage.objects
   using (bucket_id = 'avatars' and public.is_owner());
 
 -- ---------------------------------------------------------------------
+-- 12. Mentorat lycéen ↔ ancien élève
+--     Un ancien élève se déclare « mentor ». Un lycéen lui adresse une demande ;
+--     le CPE la relit et la valide AVANT qu'elle n'atteigne le mentor ; si le mentor
+--     accepte, une conversation s'ouvre entre eux.
+-- ---------------------------------------------------------------------
+alter table public.profiles add column if not exists mentor_open boolean not null default false;
+alter table public.profiles add column if not exists mentor_note text;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'profiles_mentor_alumni') then
+    alter table public.profiles add constraint profiles_mentor_alumni
+      check (not mentor_open or member_type = 'alumni');
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'profiles_mentor_note_len') then
+    alter table public.profiles add constraint profiles_mentor_note_len
+      check (mentor_note is null or char_length(mentor_note) <= 300);
+  end if;
+end $$;
+
+create table if not exists public.mentoring_requests (
+  id              bigint generated always as identity primary key,
+  student_id      uuid not null references public.profiles(id) on delete cascade,
+  mentor_id       uuid not null references public.profiles(id) on delete cascade,
+  message         text not null check (char_length(message) between 10 and 600),
+  -- review : en attente du CPE · sent : transmise au mentor · accepted · declined (mentor) · rejected (CPE)
+  status          text not null default 'review'
+                  check (status in ('review','sent','accepted','declined','rejected')),
+  review_note     text check (char_length(review_note) <= 500),
+  reviewed_by     uuid references public.profiles(id) on delete set null,
+  reviewed_at     timestamptz,
+  answered_at     timestamptz,
+  conversation_id uuid references public.conversations(id) on delete set null,
+  created_at      timestamptz not null default now(),
+  unique (student_id, mentor_id)
+);
+create index if not exists mentoring_status_idx on public.mentoring_requests (status);
+
+-- Aucune écriture directe : tout passe par les fonctions ci-dessous.
+alter table public.mentoring_requests enable row level security;
+drop policy if exists mentoring_select on public.mentoring_requests;
+create policy mentoring_select on public.mentoring_requests
+  for select to authenticated
+  using (public.is_admin());
+
+-- Liste des mentors disponibles (mêmes règles de masquage que l'annuaire).
+create or replace function public.mentors_list()
+returns table (
+  id uuid, first_name text, last_name text, graduation_year int,
+  country text, city text, school text, program text, study_field text,
+  photo_path text, mentor_note text
+)
+language sql stable security definer
+set search_path = public
+as $$
+  select
+    p.id, p.first_name, p.last_name, p.graduation_year,
+    case when p.show_location then p.country end,
+    case when p.show_location then p.city end,
+    case when p.show_study    then p.school end,
+    case when p.show_study    then p.program end,
+    case when p.show_study    then p.study_field end,
+    case when p.show_photo    then p.photo_path end,
+    p.mentor_note
+  from public.profiles p
+  where public.is_member()
+    and p.status = 'approved'
+    and p.member_type = 'alumni'
+    and p.mentor_open
+    and p.id <> auth.uid()
+  order by lower(p.last_name), lower(p.first_name)
+  limit 1000;
+$$;
+
+-- Un lycéen envoie une demande (relue d'abord par le CPE).
+create or replace function public.request_mentor(mentor uuid, msg text)
+returns bigint
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  me public.profiles;
+  rid bigint;
+begin
+  select * into me from public.profiles where id = auth.uid();
+  if not found or me.status <> 'approved' or me.member_type <> 'student' then
+    raise exception 'Seuls les lycéens peuvent demander un mentorat';
+  end if;
+  if not exists (select 1 from public.profiles m
+                 where m.id = mentor and m.status = 'approved' and m.member_type = 'alumni' and m.mentor_open) then
+    raise exception 'Ce mentor n''est plus disponible';
+  end if;
+  if exists (select 1 from public.mentoring_requests where student_id = me.id and mentor_id = mentor) then
+    raise exception 'Vous avez déjà envoyé une demande à ce mentor';
+  end if;
+  if (select count(*) from public.mentoring_requests
+      where student_id = me.id and status in ('review','sent')) >= 3 then
+    raise exception 'Limite atteinte : 3 demandes en cours maximum';
+  end if;
+  if char_length(btrim(coalesce(msg, ''))) < 10 then
+    raise exception 'Votre message est trop court (10 caractères minimum)';
+  end if;
+  insert into public.mentoring_requests (student_id, mentor_id, message)
+  values (me.id, mentor, left(btrim(msg), 600))
+  returning id into rid;
+  return rid;
+end;
+$$;
+
+-- Le CPE (administrateur) valide ou refuse une demande.
+create or replace function public.review_mentoring(rid bigint, approve boolean, note text default null)
+returns void
+language plpgsql security definer
+set search_path = public
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Accès réservé à l''administration';
+  end if;
+  update public.mentoring_requests
+     set status = case when approve then 'sent' else 'rejected' end,
+         review_note = left(nullif(btrim(coalesce(note, '')), ''), 500),
+         reviewed_by = auth.uid(), reviewed_at = now()
+   where id = rid and status = 'review';
+  if not found then
+    raise exception 'Demande introuvable ou déjà traitée';
+  end if;
+end;
+$$;
+
+-- Le mentor accepte (une conversation s'ouvre) ou décline.
+create or replace function public.answer_mentoring(rid bigint, accept boolean)
+returns uuid
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  r   public.mentoring_requests;
+  cid uuid;
+begin
+  select * into r from public.mentoring_requests
+   where id = rid and mentor_id = auth.uid() and status = 'sent';
+  if not found then
+    raise exception 'Demande introuvable ou déjà traitée';
+  end if;
+  if accept then
+    select id into cid from public.conversations
+     where user_a = least(r.student_id, r.mentor_id) and user_b = greatest(r.student_id, r.mentor_id);
+    if cid is null then
+      insert into public.conversations (user_a, user_b, started_by)
+      values (least(r.student_id, r.mentor_id), greatest(r.student_id, r.mentor_id), r.student_id)
+      returning id into cid;
+    end if;
+    update public.mentoring_requests
+       set status = 'accepted', answered_at = now(), conversation_id = cid where id = rid;
+  else
+    update public.mentoring_requests
+       set status = 'declined', answered_at = now() where id = rid;
+  end if;
+  return cid;
+end;
+$$;
+
+-- Le lycéen retire sa demande tant qu'elle n'a pas reçu de réponse.
+create or replace function public.cancel_mentoring(rid bigint)
+returns void
+language plpgsql security definer
+set search_path = public
+as $$
+begin
+  delete from public.mentoring_requests
+   where id = rid and student_id = auth.uid() and status in ('review','sent');
+  if not found then
+    raise exception 'Demande introuvable ou déjà traitée';
+  end if;
+end;
+$$;
+
+-- Mes demandes : côté lycéen (envoyées) ou côté mentor (reçues, seulement après validation du CPE).
+create or replace function public.my_mentoring()
+returns table (
+  id bigint, role text, status text, message text, created_at timestamptz,
+  other_id uuid, other_first text, other_last text, other_extra text,
+  review_note text, conversation_id uuid
+)
+language sql stable security definer
+set search_path = public
+as $$
+  select r.id, 'student'::text, r.status, r.message, r.created_at,
+         m.id, m.first_name, m.last_name,
+         nullif(concat_ws(' · ', case when m.graduation_year is not null then 'Promo ' || m.graduation_year end,
+                          case when m.show_study then m.program end), ''),
+         r.review_note, r.conversation_id
+  from public.mentoring_requests r
+  join public.profiles m on m.id = r.mentor_id
+  where r.student_id = auth.uid()
+  union all
+  select r.id, 'mentor'::text, r.status, r.message, r.created_at,
+         s.id, s.first_name, s.last_name,
+         nullif(concat_ws(' · ', s.class_level, s.target_program), ''),
+         null::text, r.conversation_id
+  from public.mentoring_requests r
+  join public.profiles s on s.id = r.student_id
+  where r.mentor_id = auth.uid() and r.status in ('sent','accepted','declined')
+  order by 5 desc;
+$$;
+
+-- Demandes à relire par le CPE.
+create or replace function public.mentoring_pending()
+returns table (
+  id bigint, message text, created_at timestamptz,
+  student_id uuid, student_first text, student_last text, student_class text, student_target text,
+  mentor_id uuid, mentor_first text, mentor_last text, mentor_year int, mentor_program text
+)
+language sql stable security definer
+set search_path = public
+as $$
+  select r.id, r.message, r.created_at,
+         s.id, s.first_name, s.last_name, s.class_level, s.target_program,
+         m.id, m.first_name, m.last_name, m.graduation_year, m.program
+  from public.mentoring_requests r
+  join public.profiles s on s.id = r.student_id
+  join public.profiles m on m.id = r.mentor_id
+  where public.is_admin() and r.status = 'review'
+  order by r.created_at;
+$$;
+
+-- Pastille « à traiter » : demandes à relire (administrateur) ou demandes reçues (mentor).
+create or replace function public.mentoring_todo()
+returns bigint
+language sql stable security definer
+set search_path = public
+as $$
+  select case
+    when public.is_admin() then (select count(*) from public.mentoring_requests where status = 'review')
+    else (select count(*) from public.mentoring_requests where mentor_id = auth.uid() and status = 'sent')
+  end;
+$$;
+
+revoke all on function public.mentors_list(), public.request_mentor(uuid, text),
+  public.review_mentoring(bigint, boolean, text), public.answer_mentoring(bigint, boolean),
+  public.cancel_mentoring(bigint), public.my_mentoring(), public.mentoring_pending(),
+  public.mentoring_todo() from public, anon;
+grant execute on function public.mentors_list(), public.request_mentor(uuid, text),
+  public.review_mentoring(bigint, boolean, text), public.answer_mentoring(bigint, boolean),
+  public.cancel_mentoring(bigint), public.my_mentoring(), public.mentoring_pending(),
+  public.mentoring_todo() to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 13. Import des anciens élèves (liste d'invitations)
+--     Le CPE importe les adresses des anciens élèves connus. Elles servent à pré-remplir
+--     leur inscription et à repérer ces personnes lors de la validation. Aucune inscription
+--     n'est validée automatiquement : le CPE valide comme d'habitude.
+-- ---------------------------------------------------------------------
+create table if not exists public.invitations (
+  id              bigint generated always as identity primary key,
+  email           text not null
+                  check (email = lower(email) and char_length(email) <= 254
+                         and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+                         and email !~ '@gsjc\.ma$'),
+  first_name      text check (char_length(first_name) <= 80),
+  last_name       text check (char_length(last_name) <= 80),
+  graduation_year int  check (graduation_year between 1990 and 2100),
+  created_by      uuid references public.profiles(id) on delete set null,
+  created_at      timestamptz not null default now()
+);
+create unique index if not exists invitations_email_uq on public.invitations (email);
+
+alter table public.invitations enable row level security;
+drop policy if exists invitations_admin on public.invitations;
+create policy invitations_admin on public.invitations
+  for all to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+
+-- Import en une fois : rows = [{email, first_name, last_name, graduation_year}, ...] (500 lignes max).
+create or replace function public.import_invitations(rows jsonb)
+returns jsonb
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  r        jsonb;
+  em       text;
+  yr       int;
+  added    int := 0;
+  updated  int := 0;
+  skipped  jsonb := '[]'::jsonb;
+  existed  boolean;
+begin
+  if not public.is_admin() then
+    raise exception 'Accès réservé à l''administration';
+  end if;
+  if jsonb_typeof(rows) <> 'array' then
+    raise exception 'Format de liste invalide';
+  end if;
+  if jsonb_array_length(rows) > 500 then
+    raise exception 'Limite : 500 lignes par import';
+  end if;
+
+  for r in select * from jsonb_array_elements(rows) loop
+    em := lower(btrim(coalesce(r->>'email', '')));
+    if em !~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$' or char_length(em) > 254 then
+      skipped := skipped || jsonb_build_array(jsonb_build_object('email', em, 'reason', 'adresse invalide'));
+      continue;
+    end if;
+    if em ~ '@gsjc\.ma$' then
+      skipped := skipped || jsonb_build_array(jsonb_build_object('email', em, 'reason', 'adresse de l''école (les anciens utilisent une adresse personnelle)'));
+      continue;
+    end if;
+    begin
+      yr := nullif(btrim(coalesce(r->>'graduation_year', '')), '')::int;
+    exception when others then
+      yr := null;
+    end;
+    if yr is not null and (yr < 1990 or yr > 2100) then
+      yr := null;
+    end if;
+
+    select exists (select 1 from public.invitations where email = em) into existed;
+    insert into public.invitations (email, first_name, last_name, graduation_year, created_by)
+    values (em, left(nullif(btrim(coalesce(r->>'first_name', '')), ''), 80),
+                left(nullif(btrim(coalesce(r->>'last_name', '')), ''), 80), yr, auth.uid())
+    on conflict (email) do update
+      set first_name = coalesce(excluded.first_name, public.invitations.first_name),
+          last_name  = coalesce(excluded.last_name,  public.invitations.last_name),
+          graduation_year = coalesce(excluded.graduation_year, public.invitations.graduation_year);
+    if existed then updated := updated + 1; else added := added + 1; end if;
+  end loop;
+
+  return jsonb_build_object('added', added, 'updated', updated, 'skipped', skipped);
+end;
+$$;
+
+-- Liste des invitations avec l'état de chaque personne.
+create or replace function public.invitations_status()
+returns table (
+  id bigint, email text, first_name text, last_name text, graduation_year int,
+  created_at timestamptz, state text
+)
+language sql stable security definer
+set search_path = public
+as $$
+  select i.id, i.email, i.first_name, i.last_name, i.graduation_year, i.created_at,
+         case when p.id is null then 'invited'
+              when p.status = 'draft' then 'started'
+              else p.status end
+  from public.invitations i
+  left join public.profiles p on lower(p.email) = i.email
+  where public.is_admin()
+  order by i.created_at desc, i.id desc
+  limit 3000;
+$$;
+
+-- Pré-remplissage de l'inscription pour la personne connectée.
+create or replace function public.my_invitation()
+returns table (first_name text, last_name text, graduation_year int)
+language sql stable security definer
+set search_path = public
+as $$
+  select i.first_name, i.last_name, i.graduation_year
+  from public.invitations i
+  join public.profiles p on lower(p.email) = i.email
+  where p.id = auth.uid();
+$$;
+
+revoke all on function public.import_invitations(jsonb), public.invitations_status(),
+  public.my_invitation() from public, anon;
+grant execute on function public.import_invitations(jsonb), public.invitations_status(),
+  public.my_invitation() to authenticated;
+
+-- ---------------------------------------------------------------------
 --  CRÉER LE COMPTE PROPRIÉTAIRE (une seule fois)
 --   1. Créez un compte dans l'application avec VOTRE adresse personnelle (type « Ancien élève »).
 --   2. Exécutez la requête ci-dessous dans l'éditeur SQL, en remplaçant l'adresse et vos noms :

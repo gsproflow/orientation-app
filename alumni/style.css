@@ -446,3 +446,5 @@ details.past[open] { display: grid; gap: 12px; }
 
 .seg-links a .badge { margin-left: .4rem; }
 .dlink .badge { margin-left: .3rem; }
+
+.js-mento-badge { margin-left: .3rem; }
