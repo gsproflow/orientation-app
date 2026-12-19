@@ -2792,7 +2792,7 @@ function parseInviteText(text) {
 
 function inviteUrl() { return location.origin + location.pathname; }
 function inviteMessage() {
-  return `Bonjour,\n\nLe Groupe Scolaire Jacques Chirac de Rabat lance l’espace des anciens élèves : un annuaire, une carte du monde, des offres de stage et d’emploi, et la possibilité d’accompagner les lycéens comme mentor.\n\nPour rejoindre la communauté, créez votre compte avec cette adresse e-mail (choisissez « Ancien élève ») :\n${inviteUrl()}\n\nVotre inscription est vérifiée par le CPE avant d’être validée, et vous choisissez ce que les autres membres peuvent voir. Pour ne plus recevoir de message de notre part, répondez simplement « stop » à ce courriel.\n\nCordialement,\nLe CPE – GSJC Rabat`;
+  return `Bonjour,\n\nLe Groupe Scolaire Jacques Chirac de Rabat lance l’espace des anciens élèves : un annuaire, une carte du monde, des offres de stage et d’emploi, et la possibilité d’accompagner les lycéens comme mentor.\n\nPour rejoindre la communauté, ouvrez ce lien depuis votre téléphone et créez votre compte avec cette adresse e-mail (choisissez « Ancien élève ») :\n${inviteUrl()}\n\nPour retrouver l’application sur votre écran d’accueil : sur iPhone, ouvrez le lien dans Safari puis Partager › « Sur l’écran d’accueil » ; sur Android, ouvrez le menu de Chrome (⋮) puis « Installer l’application ».\n\nVotre inscription est vérifiée par le CPE avant d’être validée, et vous choisissez ce que les autres membres peuvent voir. Pour ne plus recevoir de message de notre part, répondez simplement « stop » à ce courriel.\n\nCordialement,\nLe CPE – GSJC Rabat`;
 }
 async function copyText(t, ok) {
   try { await navigator.clipboard.writeText(t); toast(ok); }
