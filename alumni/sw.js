@@ -1,7 +1,7 @@
 // Service worker minimal : rend l'application installable et garde la coque
 // en cache. Réseau d'abord (toujours la dernière version), cache en secours.
 // Les appels à Supabase (autre domaine) ne sont jamais mis en cache.
-const CACHE = 'gsjc-alumni-v1';
+const CACHE = 'gsjc-alumni-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 
